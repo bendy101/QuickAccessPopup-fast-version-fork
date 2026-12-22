@@ -11466,6 +11466,10 @@ Gui, 2:Add, Button, x+10 yp vf_btnQAPconnectRefresh gActiveFileManagerClickedIni
 Gui, 2:Add, Checkbox, y+5 x%g_intGroupItemsTab3X% w590 vf_blnFileManagerDirectoryOpusShowAlias gGuiOptionsGroupChanged hidden, % L(o_L["DopusMenuNameShowAlias"], o_L["DOpusMenuName"])
 GuiControl, , f_blnFileManagerDirectoryOpusShowAlias, % (g_aaFileManagerDirectoryOpus.blnFileManagerDirectoryOpusShowAlias = true)
 
+; FileManagerDOpusClickToFocus
+Gui, 2:Add, Checkbox, y+5 x%g_intGroupItemsTab3X% w590 vf_blnFileManagerDirectoryOpusClickToFocus gGuiOptionsGroupChanged hidden, Directory Opus: click to focus pane under mouse before popup (mouse trigger)
+GuiControl, , f_blnFileManagerDirectoryOpusClickToFocus, % (g_aaFileManagerDirectoryOpus.blnFileManagerDirectoryOpusClickToFocus = true)
+
 ; line 6
 ; FileManagerNewTabSide
 Gui, 2:Add, Text, y+10 x%g_intGroupItemsTab3X%  vf_lblFileManagerNewTabSide
@@ -11485,7 +11489,7 @@ Gosub, FileManagerNavigateClickedInit
 GuiControl, 2:+gGuiOptionsGroupChanged, f_strFileManagerPath
 GuiControl, 2:+gGuiOptionsGroupChanged, f_strTotalCommanderWinCmd
 
-GuiControlGet, arrPos, Pos, f_blnFileManagerDirectoryOpusShowAlias
+GuiControlGet, arrPos, Pos, f_blnFileManagerDirectoryOpusClickToFocus
 if ((arrPosY + arrPosH) > g_intOptionsFooterY)
 	g_intOptionsFooterY := arrPosY + arrPosH
 
@@ -12188,6 +12192,7 @@ else ; 2 DirectoryOpus or 3 TotalCommander
 		
 		o_Settings.FileManagers.blnDirectoryOpusShowLayouts.WriteIni(f_blnFileManagerDirectoryOpusShowLayouts)
 		o_Settings.FileManagers.blnDirectoryOpusShowAlias.WriteIni(f_blnFileManagerDirectoryOpusShowAlias)
+		o_Settings.FileManagers.blnDirectoryOpusClickToFocus.WriteIni(f_blnFileManagerDirectoryOpusClickToFocus)
 	}
 	else ; TotalCommander
 	{
@@ -12745,6 +12750,7 @@ GuiControl, %strShowHideCommand%, f_intFileManagerNewTabSideDest
 strShowHideCommand := (!f_radActiveFileManager2 or g_strSettingsGroup <> "FileManagers" ? "Hide" : "Show") ; DOpus only
 GuiControl, %strShowHideCommand%, f_blnFileManagerDirectoryOpusShowLayouts
 GuiControl, %strShowHideCommand%, f_blnFileManagerDirectoryOpusShowAlias
+GuiControl, %strShowHideCommand%, f_blnFileManagerDirectoryOpusClickToFocus
 
 strShowHideCommand := (!f_radActiveFileManager3 or g_strSettingsGroup <> "FileManagers" ? "Hide" : "Show") ; TC only
 GuiControl, %strShowHideCommand%, f_btnTotalCommanderWinCmd
@@ -24202,6 +24208,9 @@ if !DynamicMenusUseCache()
 g_blnAlternativeMenu := (g_strMenuTriggerLabel = "LaunchFromAlternativeMenu")
 g_blnLaunchFromTrayIcon := (g_strMenuTriggerLabel = "LaunchFromTrayIcon") ; make sure it is initialized true or false
 
+if (g_strMenuTriggerLabel = "NavigateHotkeyMouse" or g_strMenuTriggerLabel = "LaunchHotkeyMouse")
+	DirectoryOpusClickToFocusIfEnabled()
+
 Gosub, SetMenuPosition
 PopupTimingMark("menu_position")
 
@@ -24764,6 +24773,8 @@ g_blnAlternativeMenu := true
 g_strHotkeyTypeDetected := "Alternative"
 
 SetTargetWinInfo(A_ThisLabel = "AlternativeHotkeyMouse")
+if (A_ThisLabel = "AlternativeHotkeyMouse")
+	DirectoryOpusClickToFocusIfEnabled()
 Gosub, SetMenuPosition
 Menu, menuAlternative, Show, %g_intMenuPosX%, %g_intMenuPosY%
 
@@ -25444,6 +25455,74 @@ WindowIsDirectoryOpus(strClass)
 ;------------------------------------------------------------
 {
 	return InStr(strClass, "dopus")
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+DirectoryOpusClickToFocusIfEnabled()
+; When triggered by mouse over a Directory Opus lister and the option is enabled,
+; activate the lister and send a safe click (WM_MOUSEACTIVATE + WM_LBUTTONDOWN/UP
+; at the bottom-right empty margin of the pane's dopus.filedisplay) so the pane
+; under the mouse becomes the active source pane before the popup menu shows.
+;------------------------------------------------------------
+{
+	global o_FileManagers, g_aaFileManagerDirectoryOpus, g_strTargetWinId, g_strTargetClass
+
+	if (o_FileManagers.P_intActiveFileManager != 2)
+		return
+	if !(g_aaFileManagerDirectoryOpus.blnFileManagerDirectoryOpusClickToFocus)
+		return
+	if !WindowIsDirectoryOpus(g_strTargetClass) or !(g_strTargetWinId)
+		return
+
+	MouseGetPos, , , hWinUnderMouse, hCtrlUnderMouse, 2
+	hLister := g_strTargetWinId + 0
+	if (!hLister)
+		return
+
+	; Bring the target lister to the foreground (handles multi-lister setups)
+	DllCall("user32\SetForegroundWindow", "Ptr", hLister)
+
+	; Walk up from the control under the mouse to locate the pane's dopus.filedisplay
+	hFileDisplay := 0
+	hCur := hCtrlUnderMouse + 0
+	Loop, 12
+	{
+		if (!hCur or hCur = hLister)
+			break
+		WinGetClass, strCurClass, ahk_id %hCur%
+		if (strCurClass = "dopus.filedisplay")
+		{
+			hFileDisplay := hCur
+			break
+		}
+		if (strCurClass = "dopus.filedisplaycontainer")
+		{
+			hFileDisplay := DllCall("user32\FindWindowExW", "Ptr", hCur, "Ptr", 0, "WStr", "dopus.filedisplay", "Ptr", 0, "Ptr")
+			break
+		}
+		hCur := DllCall("user32\GetParent", "Ptr", hCur, "Ptr")
+	}
+
+	if (!hFileDisplay)
+		return
+
+	; Send WM_MOUSEACTIVATE (0x0021) + WM_LBUTTONDOWN/UP at bottom-right safe margin of dopus.filedisplay
+	; so the pane focuses without moving the cursor, renaming selected files, or clicking headers/buttons.
+	VarSetCapacity(rc, 16, 0)
+	if !DllCall("user32\GetClientRect", "Ptr", hFileDisplay, "Ptr", &rc)
+		return
+	intRight := NumGet(rc, 8, "Int")
+	intBottom := NumGet(rc, 12, "Int")
+	intX := (intRight - 24 > 4 ? intRight - 24 : 4)
+	intY := (intBottom - 4 > 30 ? intBottom - 4 : 30)
+	lParamPt := ((intY & 0xFFFF) << 16) | (intX & 0xFFFF)
+
+	; SMTO_ABORTIFHUNG = 0x0002, timeout = 250 ms
+	DllCall("user32\SendMessageTimeoutW", "Ptr", hFileDisplay, "UInt", 0x0021, "Ptr", hLister, "Ptr", ((0x0201 << 16) | 1), "UInt", 0x0002, "UInt", 250, "UPtr*", intRes)
+	DllCall("user32\SendMessageTimeoutW", "Ptr", hFileDisplay, "UInt", 0x0201, "Ptr", 1, "Ptr", lParamPt, "UInt", 0x0002, "UInt", 250, "UPtr*", intRes)
+	DllCall("user32\SendMessageTimeoutW", "Ptr", hFileDisplay, "UInt", 0x0202, "Ptr", 0, "Ptr", lParamPt, "UInt", 0x0002, "UInt", 250, "UPtr*", intRes)
 }
 ;------------------------------------------------------------
 
@@ -35108,6 +35187,8 @@ TODO
 					, "f_blnFileManagerDirectoryOpusShowLayouts")
 				this.AA.blnFileManagerDirectoryOpusShowAlias := o_Settings.ReadIniOption("FileManagers", "blnDirectoryOpusShowAlias", "FileManagerDOpusShowAlias", 1, "FileManagers"
 					, "f_blnFileManagerDirectoryOpusShowAlias")
+				this.AA.blnFileManagerDirectoryOpusClickToFocus := o_Settings.ReadIniOption("FileManagers", "blnDirectoryOpusClickToFocus", "FileManagerDOpusClickToFocus", 0, "FileManagers"
+					, "f_blnFileManagerDirectoryOpusClickToFocus")
 				
 				o_JLicons.AddIcon("DirectoryOpus", this.AA.strFileManagerPathExpanded . ",1")
 				
