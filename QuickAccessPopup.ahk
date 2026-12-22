@@ -6116,6 +6116,11 @@ global g_blnChangeHotstringInProgress := false
 global g_blnChangeIconInProgress := false
 global g_blnSearchAndReplaceInProgress := false
 global g_blnPopupMenuOpen := false
+global g_hPopupMiddleClickHook := 0
+global g_ptrPopupMiddleClickCallback := 0
+global g_blnPopupMiddleClickMenuOpen := false
+global g_blnPopupMiddleClickSwallowUp := false
+global g_intPopupMiddleClickSwallowUntil := 0
 global g_blnDynamicMenusRefreshInProgress := false
 global g_blnDynamicMenusBackgroundRefresh := false
 global g_strClipboardMenuCache := ""
@@ -24272,7 +24277,9 @@ if (g_blnPopupTimingLog) and (g_blnPopupTimingActive)
 	Gosub, StartPopupMenuVisibleWatch
 	g_intPopupTimingShowStart := PopupTimingNow()
 }
+PopupMiddleClickDismissStart()
 Menu, %g_strShowMenu%, Show, %g_intMenuPosX%, %g_intMenuPosY% ; at mouse pointer if option 1, 20x20 offset of active window if option 2 and fix location if option 3
+PopupMiddleClickDismissStop()
 g_blnPopupTimingAwaitingShow := false
 DllCall("KillTimer", "Ptr", A_ScriptHwnd, "UPtr", g_intPopupMenuVisibleTimerId)
 PopupTimingWrite()
@@ -24745,6 +24752,147 @@ PopupMenuVisibleCallback(hWnd, uMsg, idEvent, dwTime)
 
 
 ;------------------------------------------------------------
+PopupMiddleClickDismissStart()
+; Install a low-level mouse hook while a QAP popup menu is open so a middle click
+; outside the menu closes it cleanly and is swallowed instead of re-triggering QAP
+; or reaching the window underneath.
+;------------------------------------------------------------
+{
+	global g_hPopupMiddleClickHook, g_ptrPopupMiddleClickCallback
+	global g_blnPopupMiddleClickMenuOpen, g_blnPopupMiddleClickSwallowUp, g_intPopupMiddleClickSwallowUntil
+
+	SetTimer, PopupMiddleClickUnhookTimer, Off
+	g_blnPopupMiddleClickSwallowUp := false
+	g_intPopupMiddleClickSwallowUntil := 0
+	g_blnPopupMiddleClickMenuOpen := true
+
+	if !(g_ptrPopupMiddleClickCallback)
+		g_ptrPopupMiddleClickCallback := RegisterCallback("PopupMiddleClickHookProc", "F", 3)
+
+	if !(g_hPopupMiddleClickHook) and (g_ptrPopupMiddleClickCallback)
+	{
+		hMod := DllCall("GetModuleHandle", "Ptr", 0, "Ptr")
+		g_hPopupMiddleClickHook := DllCall("SetWindowsHookEx", "Int", 14, "Ptr", g_ptrPopupMiddleClickCallback, "Ptr", hMod, "UInt", 0, "Ptr") ; 14 = WH_MOUSE_LL
+	}
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+PopupMiddleClickDismissStop()
+;------------------------------------------------------------
+{
+	global g_blnPopupMiddleClickMenuOpen
+	global g_blnPopupMiddleClickSwallowUp, g_intPopupMiddleClickSwallowUntil
+
+	g_blnPopupMiddleClickMenuOpen := false
+
+	if (g_blnPopupMiddleClickSwallowUp)
+	{
+		; Keep the hook briefly to swallow the matching WM_MBUTTONUP, then unhook even if up never arrives.
+		g_intPopupMiddleClickSwallowUntil := DllCall("GetTickCount64", "Int64") + 1000
+		SetTimer, PopupMiddleClickUnhookTimer, -1000
+		return
+	}
+
+	PopupMiddleClickUnhookNow()
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+PopupMiddleClickUnhookTimer:
+;------------------------------------------------------------
+PopupMiddleClickUnhookNow()
+return
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+PopupMiddleClickUnhookNow()
+;------------------------------------------------------------
+{
+	global g_hPopupMiddleClickHook, g_blnPopupMiddleClickMenuOpen
+	global g_blnPopupMiddleClickSwallowUp, g_intPopupMiddleClickSwallowUntil
+
+	SetTimer, PopupMiddleClickUnhookTimer, Off
+	g_blnPopupMiddleClickSwallowUp := false
+	g_intPopupMiddleClickSwallowUntil := 0
+	if (g_hPopupMiddleClickHook) and !(g_blnPopupMiddleClickMenuOpen)
+	{
+		DllCall("UnhookWindowsHookEx", "Ptr", g_hPopupMiddleClickHook)
+		g_hPopupMiddleClickHook := 0
+	}
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+PopupPointIsOnMenuWindow(ptX, ptY)
+;------------------------------------------------------------
+{
+	if (A_PtrSize = 8)
+		hWnd := DllCall("WindowFromPoint", "Int64", (ptX & 0xFFFFFFFF) | (ptY << 32), "Ptr")
+	else
+		hWnd := DllCall("WindowFromPoint", "Int", ptX, "Int", ptY, "Ptr")
+	if !(hWnd)
+		return false
+	VarSetCapacity(strClass, 64, 0)
+	if !DllCall("GetClassName", "Ptr", hWnd, "Str", strClass, "Int", 32)
+		return false
+	return (strClass = "#32768")
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+PopupMiddleClickHookProc(nCode, wParam, lParam)
+; Fast-mode WH_MOUSE_LL callback so it runs while Menu, Show is modal.
+;------------------------------------------------------------
+{
+	global g_blnPopupMiddleClickMenuOpen, g_blnPopupMiddleClickSwallowUp, g_intPopupMiddleClickSwallowUntil
+
+	if (nCode >= 0)
+	{
+		if (wParam = 0x0207) ; WM_MBUTTONDOWN
+		{
+			if (g_blnPopupMiddleClickMenuOpen)
+			{
+				ptX := NumGet(lParam + 0, 0, "Int")
+				ptY := NumGet(lParam + 0, 4, "Int")
+				if !PopupPointIsOnMenuWindow(ptX, ptY)
+				{
+					g_blnPopupMiddleClickSwallowUp := true
+					g_intPopupMiddleClickSwallowUntil := DllCall("GetTickCount64", "Int64") + 1000
+					DllCall("EndMenu")
+					return 1
+				}
+			}
+			else if (g_blnPopupMiddleClickSwallowUp)
+			{
+				g_blnPopupMiddleClickSwallowUp := false
+			}
+		}
+		else if (wParam = 0x0208) ; WM_MBUTTONUP
+		{
+			if (g_blnPopupMiddleClickSwallowUp)
+			{
+				g_blnPopupMiddleClickSwallowUp := false
+				if (DllCall("GetTickCount64", "Int64") <= g_intPopupMiddleClickSwallowUntil)
+				{
+					SetTimer, PopupMiddleClickUnhookTimer, -10
+					return 1
+				}
+			}
+		}
+	}
+
+	return DllCall("CallNextHookEx", "Ptr", 0, "Int", nCode, "UPtr", wParam, "Ptr", lParam, "Ptr")
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
 RefreshDynamicMenuIfNeeded(strRefreshLabel)
 ; used by detached dynamic-menu shortcuts: refresh now only when cache mode is off
 ;------------------------------------------------------------
@@ -24776,7 +24924,9 @@ SetTargetWinInfo(A_ThisLabel = "AlternativeHotkeyMouse")
 if (A_ThisLabel = "AlternativeHotkeyMouse")
 	DirectoryOpusClickToFocusIfEnabled()
 Gosub, SetMenuPosition
+PopupMiddleClickDismissStart()
 Menu, menuAlternative, Show, %g_intMenuPosX%, %g_intMenuPosY%
+PopupMiddleClickDismissStop()
 
 return
 ;------------------------------------------------------------
@@ -39737,10 +39887,12 @@ class Container
 				or this.AA.oSubMenu.AA.blnIsLiveMenu)
 			{
 				Gosub, SetMenuPosition
+				PopupMiddleClickDismissStart()
 				if (this.AA.oSubMenu.AA.blnIsLiveMenu)
 					Menu, % this.AA.oSubMenu.AA.strMenuPath, Show, %g_intMenuPosX%, %g_intMenuPosY%
 				else
 					Menu, % o_L["MainMenuName"] . " " . this.aaTemp.strFullLocation, Show, %g_intMenuPosX%, %g_intMenuPosY%
+				PopupMiddleClickDismissStop()
 			}
 			; WINDOWS APPS
 			else if (this.AA.strFavoriteType = "WindowsApp")
