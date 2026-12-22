@@ -2,6 +2,12 @@
 
 > **Notice:** This is an **unofficial, altered version** of [Quick Access Popup](https://github.com/JnLlnd/QuickAccessPopup) ([quickaccesspopup.com](http://www.quickaccesspopup.com)), originally created by **Jean Lalonde**. It is **not** the original software and is **not** affiliated with or supported by Jean Lalonde. All credit for Quick Access Popup goes to Jean Lalonde as the original author.
 
+## What this fork adds (not in the original)
+
+- **Instant popup, no delay.** Dynamic menus (such as recent folders, recent files and other dynamic favourites) used to be rebuilt every time the popup opened, which held it up. Now the popup opens straight away from a snapshot kept in memory, and any updated info is loaded in the background and filled in afterwards, without holding up the popup.
+- **Works in folder tree dialogs** (the classic Windows "Browse For Folder" window that has only a folder tree and no path box). Picking a favourite jumps the tree straight to that folder. The original showed a "not supported" message instead.
+- **Works in Java dialog windows** (Java Swing/AWT file choosers, for example in JDownloader). Picking a favourite takes the dialog straight to that folder. The original could not navigate these.
+
 This repository contains the combined changes from two upstream proposals:
 
 ### Faster popup
