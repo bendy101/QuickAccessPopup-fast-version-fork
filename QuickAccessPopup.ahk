@@ -1,6 +1,14 @@
 ﻿;===============================================
 /*
 
+ALTERED VERSION NOTICE:
+This is "Quick Access Popup (fast version fork)", an unofficial modified
+version of Quick Access Popup altered by bendy101 (original software by
+Jean Lalonde: https://github.com/JnLlnd/QuickAccessPopup).
+
+Original header:
+-----------------------------------------------
+
 Quick Access Popup
 Written using AutoHotkey v1.1.28.00+ (http://autohotkey.com)
 By Jean Lalonde (JnLlnd on AutoHotkey.com forum)

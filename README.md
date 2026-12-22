@@ -1,3 +1,34 @@
+# Quick Access Popup (fast version fork)
+
+> **Notice:** This is an **unofficial, altered version** of [Quick Access Popup](https://github.com/JnLlnd/QuickAccessPopup) ([quickaccesspopup.com](http://www.quickaccesspopup.com)), originally created by **Jean Lalonde**. It is **not** the original software and is **not** affiliated with or supported by Jean Lalonde. All credit for Quick Access Popup goes to Jean Lalonde as the original author.
+
+This repository contains the combined changes from two upstream proposals:
+
+### Faster popup
+Also proposed upstream in [PR #50](https://github.com/JnLlnd/QuickAccessPopup/pull/50).
+
+- Keeps dynamic menus cached in memory and refreshes them in the background so the popup opens almost immediately, and refreshes dynamic submenus in place while the popup stays open.
+- Removes pre-show activation waits and cursor-restore sleeps, skips unchanged adaptive menu rebuilds, suppresses the wait cursor on popup paths, and launches Directory Opus `/info` queries without the `AppStarting` cursor.
+- Adds optional `[Global]` INI settings (missing keys use their defaults):
+  - `DynamicMenusRefreshIntervalSec` (default `10`): seconds between background refreshes. Set to `0` to turn the new cached popup behaviour off and refresh dynamic menus when the popup opens.
+  - `ShowWaitCursor` (default `1`): set to `0` to never replace the system cursors. When `1`, the wait cursor still stays off on the popup, the background refresh, and the in-menu refresh.
+  - `PopupTimingLog` (default `0`): set to `1` to append click-path timings to `QAP-timing.log` in the working folder.
+
+### Support for folder-tree and Java dialogs
+Also proposed upstream as a separate pull request.
+
+QAP's popup (middle click or hotkey) now works in two kinds of folder dialogs where it previously did nothing or showed an error. In both cases, QAP **never presses OK or Save**, so you stay in control.
+
+- **Folder tree dialogs** (the classic Windows "Browse For Folder" window with a folder tree, used by many older and installer-style apps): picking a favourite expands the tree and selects that folder directly, including special folders such as the user profile. If the dialog refuses the direct jump, QAP walks down the tree one folder at a time instead.
+- **Java dialogs** (Swing/AWT file choosers, e.g. JDownloader's "Choose path!" window): picking a favourite puts its path into the dialog's file/directory name box, and the dialog jumps to that folder immediately. Your clipboard is restored afterwards.
+
+Standard Windows Open/Save dialogs keep working as before.
+
+### Build note
+Compiled with **AutoHotkey 1.1.37.02 (Unicode 64-bit)** via `Ahk2Exe` (the private `###_D` / `###_O` debug helper calls in `CopyClassStructure` are commented out in this branch so the public source compiles directly).
+
+---
+
 # Quick Access Popup - Read me
 
 ## Freeware launcher for Windows.
