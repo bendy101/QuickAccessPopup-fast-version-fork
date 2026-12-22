@@ -24946,14 +24946,25 @@ DialogHasRequiredControls(strWinId)
 
 ;------------------------------------------------------------
 WindowIsTreeview(strWinId)
-; Detect classic SHBrowseForFolder folder picker dialog boxes (class #32770 with SysTreeView321 and SHBrowseForFolder)
+; Detect classic SHBrowseForFolder folder picker dialog boxes:
+; - new-style (BIF_NEWDIALOGSTYLE): class #32770 with SysTreeView321 and SHBrowseForFolder
+; - old-style (no BIF_NEWDIALOGSTYLE, with or without BIF_EDITBOX): class #32770 with SysTreeView321 and Button,
+;   and without file-dialog or tabbed-options controls (DirectUIHWND, SysListView32, ToolbarWindow32, SysTabControl32)
 ;------------------------------------------------------------
 {
 	WinGetClass, strClass, ahk_id %strWinId%
 	if (strClass <> "#32770")
 		return false
 	WinGet, strControlsList, ControlList, ahk_id %strWinId%
-	return InStr(strControlsList, "SysTreeView321") and InStr(strControlsList, "SHBrowseForFolder")
+	if !InStr(strControlsList, "SysTreeView321")
+		return false
+	if InStr(strControlsList, "SHBrowseForFolder")
+		return true
+	return InStr(strControlsList, "Button")
+		and !InStr(strControlsList, "DirectUIHWND")
+		and !InStr(strControlsList, "SysListView32")
+		and !InStr(strControlsList, "ToolbarWindow32")
+		and !InStr(strControlsList, "SysTabControl32")
 }
 ;------------------------------------------------------------
 
