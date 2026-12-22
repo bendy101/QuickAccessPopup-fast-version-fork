@@ -6611,6 +6611,11 @@ OnMessage(0x2224, "REPLY_QAPISRUNNING")
 ; - SendMessage sent by QuickClipboardEditor.exe after execution of the requested action from QAP
 OnMessage(0x4a, "RECEIVE_MESSENGER")
 
+; When running elevated, pre-launch non-elevated QAPShellHelper.exe so Opened Folders
+; can read the non-elevated user shell's open Explorer windows/tabs.
+if (A_IsAdmin)
+	StartShellHelperAsync()
+
 ; Menu, Show blocks until the popup closes. These messages arrive when the menu loop starts,
 ; so the timing log can record how long the Show call took to put the menu on screen.
 ; 0x0116 WM_INITMENU, 0x0117 WM_INITMENUPOPUP, 0x0211 WM_ENTERMENULOOP.
@@ -8464,6 +8469,8 @@ if !InStr(A_ScriptName, ".ahk") ; avoid closing prod receiver when closing main 
 	intResult := Send_WM_COPYDATA("Shutdown", "ahk_exe " . o_QCEcommands.aaQCEReceiverExe["ReceiverLite"])
 }
 
+StopShellHelper()
+
 ExitApp
 ;-----------------------------------------------------------
 
@@ -9420,7 +9427,7 @@ else if (o_FileManagers.P_intActiveFileManager = 3) ; Total Commander
 	saTCTabs := CollectTCTabs(g_strTCTabs)
 }
 
-saExplorersWindows := CollectExplorers(ComObjCreate("Shell.Application").Windows)
+saExplorersWindows := (A_IsAdmin ? CollectExplorersViaHelper() : CollectExplorers(ComObjCreate("Shell.Application").Windows))
 
 ; Process Explorer windows, DOpus listers and applications windows and add it to saFoldersAndAppsList
 
@@ -9886,6 +9893,239 @@ CollectExplorers(pExplorers)
 		}
 	}
 	
+	return saExplorers
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+GetShellHelperOutFile()
+;------------------------------------------------------------
+{
+	return A_Temp . "\QAPShellHelper_" . A_ScriptHwnd . ".dat"
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+FindShellHelperHwnd()
+;------------------------------------------------------------
+{
+	strPrevDHW := A_DetectHiddenWindows
+	DetectHiddenWindows, On
+	hHelper := WinExist("QAPShellHelper_" . A_ScriptHwnd)
+	DetectHiddenWindows, %strPrevDHW%
+	return hHelper
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+LaunchProcessDeElevated(strExePath, strArgs)
+; Launches strExePath non-elevated using the desktop shell (explorer.exe) token.
+;------------------------------------------------------------
+{
+	strCmdLine := """" . strExePath . """ " . strArgs
+
+	; Primary method: duplicate explorer.exe's primary token and CreateProcessWithTokenW
+	hShellWnd := DllCall("user32\GetShellWindow", "Ptr")
+	if (hShellWnd)
+	{
+		intShellPid := 0
+		DllCall("user32\GetWindowThreadProcessId", "Ptr", hShellWnd, "UInt*", intShellPid)
+		if (intShellPid)
+		{
+			hShellProc := DllCall("kernel32\OpenProcess", "UInt", 0x0400, "Int", 0, "UInt", intShellPid, "Ptr") ; PROCESS_QUERY_INFORMATION
+			if (hShellProc)
+			{
+				hShellToken := 0
+				if DllCall("advapi32\OpenProcessToken", "Ptr", hShellProc, "UInt", 0x0002, "Ptr*", hShellToken) ; TOKEN_DUPLICATE
+				{
+					hPrimaryToken := 0
+					if DllCall("advapi32\DuplicateTokenEx", "Ptr", hShellToken, "UInt", 0x02000000, "Ptr", 0, "Int", 2, "Int", 1, "Ptr*", hPrimaryToken)
+					{
+						intSiSize := (A_PtrSize = 8 ? 104 : 68)
+						VarSetCapacity(si, intSiSize, 0)
+						NumPut(intSiSize, si, 0, "UInt")
+						NumPut(0x80, si, (A_PtrSize = 8 ? 60 : 44), "UInt") ; STARTF_FORCEOFFFEEDBACK
+						intPiSize := (A_PtrSize = 8 ? 24 : 16)
+						VarSetCapacity(pi, intPiSize, 0)
+						blnOk := DllCall("advapi32\CreateProcessWithTokenW"
+							, "Ptr", hPrimaryToken
+							, "UInt", 0
+							, "Ptr", 0
+							, "Str", strCmdLine
+							, "UInt", 0
+							, "Ptr", 0
+							, "Ptr", 0
+							, "Ptr", &si
+							, "Ptr", &pi)
+						if (blnOk)
+						{
+							hProc := NumGet(pi, 0, "Ptr")
+							hThread := NumGet(pi, A_PtrSize, "Ptr")
+							if (hProc)
+								DllCall("kernel32\CloseHandle", "Ptr", hProc)
+							if (hThread)
+								DllCall("kernel32\CloseHandle", "Ptr", hThread)
+							DllCall("kernel32\CloseHandle", "Ptr", hPrimaryToken)
+							DllCall("kernel32\CloseHandle", "Ptr", hShellToken)
+							DllCall("kernel32\CloseHandle", "Ptr", hShellProc)
+							return true
+						}
+						DllCall("kernel32\CloseHandle", "Ptr", hPrimaryToken)
+					}
+					DllCall("kernel32\CloseHandle", "Ptr", hShellToken)
+				}
+				DllCall("kernel32\CloseHandle", "Ptr", hShellProc)
+			}
+		}
+	}
+
+	; Fallback: IShellDispatch2::ShellExecute via explorer.exe desktop window
+	try
+	{
+		oShellWindows := ComObjCreate("Shell.Application").Windows
+		VarSetCapacity(hWndBuf, 4, 0)
+		oDesktop := oShellWindows.FindWindowSW(0, "", 8, ComObject(0x4003, &hWndBuf), 1)
+		pTlb := ComObjQuery(oDesktop, "{4C96BE40-915C-11CF-99D3-00AA004AE837}", "{000214E2-0000-0000-C000-000000000046}")
+		if (pTlb)
+		{
+			pSv := 0
+			if (DllCall(NumGet(NumGet(pTlb + 0) + 15 * A_PtrSize), "Ptr", pTlb, "Ptr*", pSv) = 0 and pSv)
+			{
+				VarSetCapacity(IID_IDispatch, 16, 0)
+				NumPut(0x46000000000000C0, NumPut(0x20400, IID_IDispatch, "Int64"), "Int64")
+				pDisp := 0
+				DllCall(NumGet(NumGet(pSv + 0) + 15 * A_PtrSize), "Ptr", pSv, "UInt", 0, "Ptr", &IID_IDispatch, "Ptr*", pDisp)
+				if (pDisp)
+				{
+					ComObj(9, pDisp, 1).Application.ShellExecute(strExePath, strArgs, A_ScriptDir, "", 0)
+					ObjRelease(pSv)
+					ObjRelease(pTlb)
+					return true
+				}
+				ObjRelease(pSv)
+			}
+			ObjRelease(pTlb)
+		}
+	}
+	return false
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+StartShellHelperAsync()
+;------------------------------------------------------------
+{
+	if (!A_IsAdmin)
+		return 0
+	hHelper := FindShellHelperHwnd()
+	if (hHelper)
+		return hHelper
+	strHelperExe := A_ScriptDir . "\QAPShellHelper.exe"
+	if !FileExist(strHelperExe)
+		return 0
+	strArgs := A_ScriptHwnd . " """ . GetShellHelperOutFile() . """"
+	LaunchProcessDeElevated(strHelperExe, strArgs)
+	return 0
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+StopShellHelper()
+;------------------------------------------------------------
+{
+	hHelper := FindShellHelperHwnd()
+	if (hHelper)
+	{
+		strPrevDHW := A_DetectHiddenWindows
+		DetectHiddenWindows, On
+		PostMessage, 0x5556, 0, 0, , ahk_id %hHelper%
+		DetectHiddenWindows, %strPrevDHW%
+	}
+	strOutFile := GetShellHelperOutFile()
+	if FileExist(strOutFile)
+		try FileDelete, %strOutFile%
+}
+;------------------------------------------------------------
+
+
+;------------------------------------------------------------
+CollectExplorersViaHelper()
+;------------------------------------------------------------
+{
+	hHelper := FindShellHelperHwnd()
+	if (!hHelper)
+	{
+		StartShellHelperAsync()
+		Loop, 30
+		{
+			Sleep, 50
+			hHelper := FindShellHelperHwnd()
+			if (hHelper)
+				break
+		}
+	}
+
+	if (!hHelper)
+		return CollectExplorers(ComObjCreate("Shell.Application").Windows)
+
+	hDoneEvent := DllCall("kernel32\OpenEventW", "UInt", 0x00100002, "Int", 0, "WStr", "Local\QAPShellHelperDone_" . A_ScriptHwnd, "Ptr")
+	if (!hDoneEvent)
+		return CollectExplorers(ComObjCreate("Shell.Application").Windows)
+
+	DllCall("kernel32\ResetEvent", "Ptr", hDoneEvent)
+
+	strPrevDHW := A_DetectHiddenWindows
+	DetectHiddenWindows, On
+	PostMessage, 0x5555, 0, 0, , ahk_id %hHelper%
+	DetectHiddenWindows, %strPrevDHW%
+
+	intWait := DllCall("kernel32\WaitForSingleObject", "Ptr", hDoneEvent, "UInt", 1500, "UInt")
+	DllCall("kernel32\CloseHandle", "Ptr", hDoneEvent)
+
+	if (intWait != 0)
+		return CollectExplorers(ComObjCreate("Shell.Application").Windows)
+
+	strOutFile := GetShellHelperOutFile()
+	strRaw := ""
+	if FileExist(strOutFile)
+		FileRead, strRaw, *P65001 %strOutFile%
+
+	saExplorers := Object()
+	strSep := Chr(31)
+	strRec := Chr(30)
+	Loop, Parse, strRaw, %strRec%
+	{
+		if !StrLen(A_LoopField)
+			continue
+		saFields := StrSplit(A_LoopField, strSep)
+		strWindowID := saFields[1]
+		if !StrLen(strWindowID)
+			continue
+
+		aaExplorer := Object()
+		aaExplorer.strPosition := saFields[2]
+		strLocURL := saFields[3]
+		aaExplorer.blnIsSpecialFolder := !StrLen(strLocURL)
+		if (aaExplorer.blnIsSpecialFolder)
+		{
+			aaExplorer.strLocationURL := saFields[4]
+			aaExplorer.strLocationName := saFields[5]
+		}
+		else
+		{
+			aaExplorer.strLocationURL := strLocURL
+			aaExplorer.strLocationName := ProcessLocationURL(UriDecode(strLocURL))
+		}
+		aaExplorer.strWindowId := strWindowID
+		WinGet, intMinMax, MinMax, % "ahk_id " . strWindowID
+		aaExplorer.intMinMax := intMinMax
+		saExplorers.Push(aaExplorer)
+	}
 	return saExplorers
 }
 ;------------------------------------------------------------
@@ -34893,6 +35133,13 @@ TODO
 			if FileExist(this.AA.strDirectoryOpusRtPath) ; for safety only
 			{
 				strRun := """" . this.AA.strDirectoryOpusRtPath . """ " . strCommand . " """ . strLocation . """" . strParam
+				; When QAP runs elevated, launch dopusrt.exe de-elevated so it can communicate with non-elevated dopus.exe
+				if (A_IsAdmin)
+				{
+					strArgs := strCommand . " """ . strLocation . """" . strParam
+					if LaunchProcessDeElevated(this.AA.strDirectoryOpusRtPath, strArgs)
+						return
+				}
 				; /info is the lister and selection query used by the popup, the background refresh, and the in-menu refresh.
 				; AHK Run shows the Windows AppStarting cursor. Favorite navigation keeps the original Run.
 				if (strCommand = "/info")
@@ -40198,6 +40445,13 @@ class Container
 		;---------------------------------------------------------
 		{
 			this.aaTemp.strExplorerIDs := ""
+			if (A_IsAdmin)
+			{
+				for intIdx, aaExp in CollectExplorersViaHelper()
+					if StrLen(aaExp.strWindowId)
+						this.aaTemp.strExplorerIDs .= aaExp.strWindowId . "|"
+				return
+			}
 			pExplorerWindows := ComObjCreate("Shell.Application").Windows
 			for pExplorer in pExplorerWindows
 			{
